@@ -185,20 +185,24 @@ Keys from `describe` and of the connector:
 | `pantavisor.devmode.allowed` | `1` or `0`, from `devmode.enabled` of `describe`; `0` while vibe-ops does not answer | on change |
 | `pantavisor.devmode` | `devmode/system` while devmode is on, absent otherwise | on change |
 | `pantavisor.revision` | `platform.version_id` of `describe` (`VERSION_ID` of os-release), else `platform.build_id` (`BUILD_ID`), else `0`: the image version, not a Hub revision number | on change |
-| `pantavisor.sdk.sdk` | `sdk` of `describe` (vibe-ops' `sdk_file`) with `kind: image`, as a JSON string | on change |
 | `pantavisor.sdk.os` | `{"id","version_id","pretty_name","libc","init"}` from `platform` of `describe`; `init` is `systemd` or `initd` | on change |
 | `pantavisor.sdk.services` | `{"count": N, "list": [{"name","state"}]}`. `count` is `services_total` of `describe`; the list is sorted by name, at most 64, and has the services that are not stopped (`STARTED`, `ERROR`), or all of them when `services_allowlist` is true | on change |
 | `pantavisor.sdk.devmode.folders` | `devmode.folders` of `describe` | on change |
-| `pantavisor.sdk.instructions` | `instructions` of `describe`: the image's instructions for coding tools (vibe-ops' `instructions_file`), as a string of at most 32 KiB; absent when the image has none | on change |
-| `pantavisor.sdk.instructions.truncated` | `1` when the instructions were cut at 32 KiB here, or at 64 KiB by vibe-ops; absent otherwise | on change |
+
+The SDK and the instructions for coding tools are not in device-meta. The Hub asks for them with
+the `DESCRIBE` command (see [docs/ops.md](docs/ops.md)), which answers from `describe` at that
+moment. On the first publish after a connect the connector unsets `pantavisor.sdk.sdk`,
+`pantavisor.sdk.instructions` and `pantavisor.sdk.instructions.truncated` that an earlier version
+left on the Hub.
 
 Pantavisor-only keys (`pantavisor.mode`, `pantavisor.cgroup.*`, `pantavisor.version`, `pantahub.*`) are not published.
 
 ## SDK descriptor
 
 The SDK descriptor is vibe-ops' `sdk_file` (default `/etc/vibe-ops/sdk.json`), passed
-through by `describe`. The connector publishes it as it is and sets `kind` to `image`; without
-one it publishes `{"kind":"image"}`. The fields the Hub shows are `name`, `version`, `machine`,
+through by `describe`. `DESCRIBE` answers with it as it is and sets `kind` to `image`; without
+one it answers `null`. `DEVMODE_STATUS` still answers `{"kind":"image"}` without one.
+The fields the Hub shows are `name`, `version`, `machine`,
 `target`, `image` and `build_id`.
 
 ## Limits

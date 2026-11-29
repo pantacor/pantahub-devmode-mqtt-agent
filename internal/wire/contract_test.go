@@ -572,7 +572,7 @@ func TestUnreachableIsRetryable(t *testing.T) {
 			t.Fatalf("%s: %s", cmd, res.Output)
 		}
 	}
-	if _, _, err := c.DeviceMeta(context.Background()); err == nil {
+	if _, err := c.DeviceMeta(context.Background()); err == nil {
 		t.Fatal("device-meta without vibe-ops")
 	}
 	s.Start(t)
@@ -631,12 +631,12 @@ func TestBusyAtTheLimit(t *testing.T) {
 func TestDeviceMeta(t *testing.T) {
 	c, _, d, _ := newTest(t)
 	d.Services = map[string]string{"b.service": "started", "a.service": "stopped", "c.service": "unknown"}
-	meta, sdk, err := c.DeviceMeta(context.Background())
+	meta, err := c.DeviceMeta(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta["pantavisor.devmode.allowed"] != "1" || meta["pantavisor.revision"] != "1.2" || meta["pantavisor.devmode"] != nil || sdk["kind"] != "image" {
-		t.Fatalf("meta %v sdk %v", meta, sdk)
+	if meta["pantavisor.devmode.allowed"] != "1" || meta["pantavisor.revision"] != "1.2" || meta["pantavisor.devmode"] != nil {
+		t.Fatalf("meta %v", meta)
 	}
 	if got, _ := json.Marshal(meta["pantavisor.sdk.os"]); string(got) != `{"id":"poky","init":"systemd","libc":"glibc","pretty_name":"Poky 1.2","version_id":"1.2"}` {
 		t.Fatalf("os: %s", got)
@@ -648,7 +648,7 @@ func TestDeviceMeta(t *testing.T) {
 		t.Fatalf("folders: %s", got)
 	}
 	d.Active = true
-	if meta, _, _ = c.DeviceMeta(context.Background()); meta["pantavisor.devmode"] != "devmode/system" {
+	if meta, _ = c.DeviceMeta(context.Background()); meta["pantavisor.devmode"] != "devmode/system" {
 		t.Fatalf("in a session: %v", meta)
 	}
 }
@@ -658,7 +658,7 @@ func TestDeviceMetaFromDescribe(t *testing.T) {
 	d.Services = map[string]string{"a.service": "failed", "b.service": "started", "c.service": "stopped"}
 	d.Total = 90
 	d.Platform = map[string]any{"id": "poky", "version_id": "", "build_id": "20261124", "pretty_name": "Poky", "init": "systemd"}
-	meta, _, err := c.DeviceMeta(context.Background())
+	meta, err := c.DeviceMeta(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,12 +670,12 @@ func TestDeviceMetaFromDescribe(t *testing.T) {
 	}
 	// with the services limited by the config all of them are listed
 	d.Allowlist = true
-	meta, _, _ = c.DeviceMeta(context.Background())
+	meta, _ = c.DeviceMeta(context.Background())
 	if got, _ := json.Marshal(meta["pantavisor.sdk.services"]); !strings.Contains(string(got), "c.service") || !strings.Contains(string(got), `"count":90`) {
 		t.Fatalf("allowlist: %s", got)
 	}
 	d.Platform = map[string]any{}
-	if meta, _, _ = c.DeviceMeta(context.Background()); meta["pantavisor.revision"] != "0" {
+	if meta, _ = c.DeviceMeta(context.Background()); meta["pantavisor.revision"] != "0" {
 		t.Fatalf("revision %v", meta["pantavisor.revision"])
 	}
 }
@@ -696,40 +696,61 @@ func TestDevmodeOffIsNotAllowed(t *testing.T) {
 	if e := fromOps(&vibeops.Error{Code: vibeops.CodeNotAllowed, Message: "off"}); e.Code != CodeNotAllowed {
 		t.Fatalf("%v", e)
 	}
-	meta, _, err := c.DeviceMeta(context.Background())
+	meta, err := c.DeviceMeta(context.Background())
 	if err != nil || meta["pantavisor.devmode.allowed"] != "0" {
 		t.Fatalf("meta %v %v", meta, err)
 	}
 }
 
-func TestDeviceMetaInstructions(t *testing.T) {
+func TestDeviceMetaHasNoSDKOrInstructions(t *testing.T) {
 	c, _, d, _ := newTest(t)
-	meta, _, _ := c.DeviceMeta(context.Background())
-	if _, ok := meta["pantavisor.sdk.instructions"]; ok {
-		t.Fatalf("no instructions on the device, none in meta: %v", meta)
+	text := "# Notes\n"
+	d.Instructions = &text
+	d.SDK = map[string]any{"name": "poky-glibc"}
+	meta, _ := c.DeviceMeta(context.Background())
+	for _, k := range []string{"pantavisor.sdk.sdk", "pantavisor.sdk.instructions", "pantavisor.sdk.instructions.truncated"} {
+		if _, ok := meta[k]; ok {
+			t.Fatalf("%s is answered by DESCRIBE, not published: %v", k, meta)
+		}
 	}
+}
+
+func TestDescribe(t *testing.T) {
+	c, _, d, _ := newTest(t)
+	d.Disabled = true // reading needs neither devmode nor the lease
+	_, out := send(t, c, "DESCRIBE", map[string]any{"ignored": 1})
+	r := result(out)
+	if r["sdk"] != nil || r["instructions"] != nil || r["instructions_truncated"] != false {
+		t.Fatalf("nothing on the device: %v", r)
+	}
+
 	text := "# Notes\nUse the SDK.\n"
 	d.Instructions = &text
-	meta, _, _ = c.DeviceMeta(context.Background())
-	if meta["pantavisor.sdk.instructions"] != text {
-		t.Fatalf("instructions: %v", meta["pantavisor.sdk.instructions"])
+	d.SDK = map[string]any{"name": "poky-glibc", "version": "5.0"}
+	res, out := send(t, c, "DESCRIBE", nil)
+	if res.Status != commands.StatusOK {
+		t.Fatalf("%s", res.Output)
 	}
-	if _, ok := meta["pantavisor.sdk.instructions.truncated"]; ok {
-		t.Fatalf("short text is not truncated: %v", meta)
+	r = result(out)
+	if r["instructions"] != text || r["instructions_truncated"] != false || field(r, "sdk", "kind") != "image" || field(r, "sdk", "name") != "poky-glibc" {
+		t.Fatalf("describe: %v", r)
 	}
+
 	// longer than 32 KiB: cut at a character, flagged
 	long := strings.Repeat("a", maxInstructions-1) + "é" + "tail"
 	d.Instructions = &long
-	meta, _, _ = c.DeviceMeta(context.Background())
-	got, _ := meta["pantavisor.sdk.instructions"].(string)
-	if len(got) != maxInstructions-1 || !utf8.ValidString(got) || meta["pantavisor.sdk.instructions.truncated"] != "1" {
-		t.Fatalf("long text: len %d valid %v truncated %v", len(got), utf8.ValidString(got), meta["pantavisor.sdk.instructions.truncated"])
+	_, out = send(t, c, "DESCRIBE", nil)
+	r = result(out)
+	got, _ := r["instructions"].(string)
+	if len(got) != maxInstructions-1 || !utf8.ValidString(got) || r["instructions_truncated"] != true {
+		t.Fatalf("long text: len %d valid %v flag %v", len(got), utf8.ValidString(got), r["instructions_truncated"])
 	}
+
 	// vibe-ops already cut it at 64 KiB
 	d.Instructions = &text
 	d.InstructionsTruncated = true
-	meta, _, _ = c.DeviceMeta(context.Background())
-	if meta["pantavisor.sdk.instructions.truncated"] != "1" {
-		t.Fatalf("flag from vibe-ops: %v", meta)
+	_, out = send(t, c, "DESCRIBE", nil)
+	if r = result(out); r["instructions_truncated"] != true {
+		t.Fatalf("flag from vibe-ops: %v", r)
 	}
 }

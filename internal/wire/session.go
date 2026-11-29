@@ -18,6 +18,7 @@ package wire
 import (
 	"context"
 	"encoding/json"
+	"strings"
 )
 
 // devmodeRevision is the name the Hub shows while a session is on.
@@ -116,6 +117,26 @@ func (c *Connector) status(cl *call) (reply, *Error) {
 	}
 	if d.Devmode.Active {
 		out["on_device"] = devmodeRevision
+	}
+	return reply{result: out}, nil
+}
+
+// describe answers with the SDK and the instructions for coding tools that
+// vibe-ops has now; either is null when the image has none.
+func (c *Connector) describe(cl *call) (reply, *Error) {
+	d, e := c.Describe(cl.ctx)
+	if e != nil {
+		return reply{}, e
+	}
+	var sdk any
+	if s := strings.TrimSpace(string(d.SDK)); s != "" && s != "null" {
+		sdk = d.SDKDescriptor()
+	}
+	out := map[string]any{"sdk": sdk, "instructions": nil, "instructions_truncated": d.InstructionsTruncated}
+	if d.Instructions != nil {
+		text, cut := capInstructions(*d.Instructions, maxInstructions)
+		out["instructions"] = text
+		out["instructions_truncated"] = cut || d.InstructionsTruncated
 	}
 	return reply{result: out}, nil
 }

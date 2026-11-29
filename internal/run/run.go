@@ -60,6 +60,9 @@ const (
 	devmodeMetaOn = "pantavisor.devmode"
 )
 
+// retiredMeta are the keys older versions published and the Hub now asks for.
+var retiredMeta = []string{"pantavisor.sdk.sdk", "pantavisor.sdk.instructions", "pantavisor.sdk.instructions.truncated"}
+
 // ErrRefused means the broker refused the session.
 var errRefused = errors.New("broker refused the session")
 
@@ -87,7 +90,6 @@ type Agent struct {
 type describeCache struct {
 	at   time.Time
 	meta map[string]any
-	sdk  map[string]any
 }
 
 // tempDir keeps the Hub objects being handed to vibe-ops.
@@ -368,7 +370,7 @@ func (a *Agent) onCommand(ctx context.Context, c mqtt.Client, id string, payload
 func (a *Agent) metaNow(refresh bool) map[string]any {
 	if refresh || a.opsDown || a.desc.meta == nil || time.Since(a.desc.at) >= describeEvery {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		m, sdk, err := a.conn.DeviceMeta(ctx)
+		m, err := a.conn.DeviceMeta(ctx)
 		cancel()
 		switch {
 		case err != nil:
@@ -381,15 +383,14 @@ func (a *Agent) metaNow(refresh bool) map[string]any {
 				m[k] = v
 			}
 			m["pantavisor.devmode.allowed"] = "0"
-			sdk = a.desc.sdk
 		case a.opsDown:
 			a.logf("vibe-ops answers again")
 			a.opsDown = false
 		}
-		a.desc = describeCache{at: time.Now(), meta: m, sdk: sdk}
+		a.desc = describeCache{at: time.Now(), meta: m}
 	}
 	m := map[string]any{}
-	for _, part := range []map[string]any{a.static, a.sys.Dynamic(), a.desc.meta, AgentMeta(a.desc.sdk)} {
+	for _, part := range []map[string]any{a.static, a.sys.Dynamic(), a.desc.meta, AgentMeta()} {
 		for k, v := range part {
 			m[k] = v
 		}
@@ -398,17 +399,13 @@ func (a *Agent) metaNow(refresh bool) map[string]any {
 }
 
 // AgentMeta is what tells the Hub the device is managed over MQTT by this connector.
-func AgentMeta(sdk map[string]any) map[string]any {
-	m := map[string]any{
+func AgentMeta() map[string]any {
+	return map[string]any{
 		"pantavisor.sdk.mode":    "mqtt",
 		"pantavisor.sdk.version": config.Version,
 		// the Hub shows this name instead of pv-mqtt-sdk
 		"pantavisor.sdk.agent": "pantahub-devmode-agent",
 	}
-	if b, err := json.Marshal(sdk); err == nil && sdk != nil {
-		m["pantavisor.sdk.sdk"] = string(b)
-	}
-	return m
 }
 
 // MetaPatch is the device-meta PATCH from last to cur: changed keys, and null
@@ -429,6 +426,10 @@ func MetaPatch(last, cur map[string]any) []byte {
 	if last == nil {
 		if _, on := cur[devmodeMetaOn]; !on {
 			patch[devmodeMetaOn] = nil
+		}
+		// earlier versions published these; the Hub now asks with DESCRIBE
+		for _, k := range retiredMeta {
+			patch[k] = nil
 		}
 	}
 	if len(patch) == 0 {

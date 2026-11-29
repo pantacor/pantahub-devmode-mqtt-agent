@@ -160,6 +160,7 @@ func (c *Connector) commands() map[string]mapping {
 		"DEV_BEGIN":        {run: c.begin},
 		"DEV_END":          {run: c.end},
 		"LIST_REVISIONS":   {run: c.revisions},
+		"DESCRIBE":         {run: c.describe},
 		"JOB_PROGRESS":     {run: c.jobProgress},
 		"APPLY_CHANGES":    {container: true, run: c.applyChanges},
 		"RESET":            {container: true, run: c.reset},
