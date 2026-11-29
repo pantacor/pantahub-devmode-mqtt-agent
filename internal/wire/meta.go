@@ -24,18 +24,16 @@ import (
 // maxListed bounds the services device-meta names.
 const maxListed = 64
 
-// maxInstructions bounds the instructions device-meta carries. The Hub sets no
-// limit on one device-meta key; this keeps the PATCH small.
+// maxInstructions bounds the instructions DESCRIBE answers with.
 const maxInstructions = 32 << 10
 
-// DeviceMeta is what the device reports to the Hub as device-meta, and its
-// SDK descriptor, both from describe: the devmode state, the image and its
-// services. The system facts come from sysmeta. The keys start with
+// DeviceMeta is what the device reports to the Hub as device-meta, from
+// describe: the devmode state, the image and its services. The system facts come from sysmeta. The keys start with
 // pantavisor. for what the Hub already reads.
-func (c *Connector) DeviceMeta(ctx context.Context) (meta, sdk map[string]any, err error) {
+func (c *Connector) DeviceMeta(ctx context.Context) (meta map[string]any, err error) {
 	d, e := c.Describe(ctx)
 	if e != nil {
-		return nil, nil, e
+		return nil, e
 	}
 	allowed := "0"
 	if d.Devmode.Enabled {
@@ -55,17 +53,10 @@ func (c *Connector) DeviceMeta(ctx context.Context) (meta, sdk map[string]any, e
 		"pantavisor.sdk.services":        servicesMeta(d.Services, d.ServicesTotal, d.ServicesAllowlist),
 		"pantavisor.sdk.devmode.folders": append([]string{}, d.Devmode.Folders...),
 	}
-	if d.Instructions != nil {
-		text, cut := capInstructions(*d.Instructions, maxInstructions)
-		meta["pantavisor.sdk.instructions"] = text
-		if cut || d.InstructionsTruncated {
-			meta["pantavisor.sdk.instructions.truncated"] = "1"
-		}
-	}
 	if d.Devmode.Active {
 		meta["pantavisor.devmode"] = devmodeRevision
 	}
-	return meta, d.SDKDescriptor(), nil
+	return meta, nil
 }
 
 // servicesMeta is the full count and a bounded list by name: all the services

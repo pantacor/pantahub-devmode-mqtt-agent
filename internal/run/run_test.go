@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -63,13 +62,14 @@ func TestMetaPatch(t *testing.T) {
 }
 
 func TestAgentMetaTellsTheHubItIsAnMQTTAgent(t *testing.T) {
-	m := AgentMeta(map[string]any{"kind": "image", "name": "poky"})
+	m := AgentMeta()
 	if m["pantavisor.sdk.mode"] != "mqtt" || m["pantavisor.sdk.version"] == "" {
 		t.Fatalf("%v", m)
 	}
-	var sdk map[string]any
-	if err := json.Unmarshal([]byte(m["pantavisor.sdk.sdk"].(string)), &sdk); err != nil || sdk["kind"] != "image" {
-		t.Fatalf("sdk key %v %v", m["pantavisor.sdk.sdk"], err)
+	for _, k := range retiredMeta {
+		if _, ok := m[k]; ok {
+			t.Fatalf("%s is no longer published", k)
+		}
 	}
 }
 
@@ -252,12 +252,17 @@ func TestStartRemovesLeftoverObjects(t *testing.T) {
 	}
 }
 
-func TestInstructionsOnlySentWhenChanged(t *testing.T) {
-	a := map[string]any{"pantavisor.sdk.instructions": "x"}
-	if p := MetaPatch(a, map[string]any{"pantavisor.sdk.instructions": "x"}); p != nil {
-		t.Fatalf("unchanged: %s", p)
+func TestFirstPatchUnsetsRetiredKeys(t *testing.T) {
+	var m map[string]any
+	if err := json.Unmarshal(MetaPatch(nil, map[string]any{"pantavisor.revision": "1"}), &m); err != nil {
+		t.Fatal(err)
 	}
-	if p := MetaPatch(a, map[string]any{}); !strings.Contains(string(p), `"pantavisor.sdk.instructions":null`) {
-		t.Fatalf("removed: %s", p)
+	for _, k := range retiredMeta {
+		if v, ok := m[k]; !ok || v != nil {
+			t.Fatalf("%s not unset: %v", k, m)
+		}
+	}
+	if p := MetaPatch(map[string]any{"a": "1"}, map[string]any{"a": "1"}); p != nil {
+		t.Fatalf("later patches do not repeat it: %s", p)
 	}
 }

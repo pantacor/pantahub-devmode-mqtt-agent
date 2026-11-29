@@ -18,6 +18,7 @@ vibe-ops call ls '{"path": "etc"}'
 | Hub command | vibe-ops ops | What the connector adds |
 |-------------|-----------------|-------------------------|
 | `DEVMODE_STATUS` | `describe` | `base` is `VERSION_ID`, else `BUILD_ID`, else `0`; `sdk` gets `kind: image` |
+| `DESCRIBE` | `describe` | `{"sdk", "instructions", "instructions_truncated"}`: `sdk` with `kind: image`, or null without an SDK file; `instructions` cut at 32 KiB at a character, or null; the flag is true when cut here or by vibe-ops. Needs no devmode |
 | `DEV_BEGIN` | `describe`, `begin {resume}` | `base` must be the image version or `0`; `DEV_MODE_NOT_ALLOWED` when `devmode.enabled` is false |
 | `DEV_END` | `describe`, `end {mode}` | `keep_running` is `keep` |
 | `LIST_REVISIONS` | `describe` | one revision, the image |
