@@ -94,14 +94,32 @@ func validID(id string) bool {
 // or at its image's build date, until NTP catches up.
 var EarliestTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// MaxTTL is the longest a command may still have to live. The Hub gives
-// commands 60 s; one that seems to have much longer says the clock it is
-// judged by is behind, and would otherwise let a stale command through.
+// MaxTTL is the longest an ordinary command may still have to live. One that
+// seems to have longer says the clock it is judged by is behind, and would
+// otherwise let a stale command through.
 const MaxTTL = 10 * time.Minute
+
+// MaxTransferTTL is the longest an upload command may still have to live: the
+// Hub sizes its expiry by the size to upload, up to 23 hours.
+const MaxTransferTTL = 24 * time.Hour
 
 // ReasonClockUnset is the reason given for commands refused because the time
 // they are judged by cannot be trusted.
 const ReasonClockUnset = "device clock not synchronised, cannot check the command's expiry"
+
+// uploads names the commands that may carry a put_url to upload to.
+var uploads = map[string]bool{"GET_TREE": true, "PUT_FILE": true}
+
+// isUpload reports whether req uploads to a signed URL (it carries a put_url).
+func isUpload(req Request) bool {
+	if !uploads[req.Cmd] {
+		return false
+	}
+	var a struct {
+		PutURL string `json:"put_url"`
+	}
+	return json.Unmarshal(req.Args, &a) == nil && a.PutURL != ""
+}
 
 // Rejected builds the result for a request that is refused.
 func Rejected(req Request, why string) Result {
@@ -116,11 +134,17 @@ func Check(req Request, now time.Time) string {
 	// now should be the Hub's time (the caller knows it from REST answers);
 	// a clock that was plainly never set cannot tell stale from fresh, so
 	// nothing is run on its word.
+	maxTTL := MaxTTL
+	if isUpload(req) {
+		maxTTL = MaxTransferTTL
+	}
 	switch {
 	case req.ExpiresAt.IsZero():
 		return "command has no expiry"
-	case now.Before(EarliestTime), req.ExpiresAt.Sub(now) > MaxTTL:
+	case now.Before(EarliestTime):
 		return ReasonClockUnset
+	case req.ExpiresAt.Sub(now) > maxTTL:
+		return fmt.Sprintf("command expiry is too far ahead (%s); the device clock may be behind", req.ExpiresAt.Sub(now).Round(time.Second))
 	case now.After(req.ExpiresAt):
 		return "command expired"
 	}

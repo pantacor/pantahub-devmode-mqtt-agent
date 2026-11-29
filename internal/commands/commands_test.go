@@ -44,12 +44,51 @@ func TestCheck(t *testing.T) {
 		"expired":       {now.Add(-time.Second), now, "command expired"},
 		"no expiry":     {time.Time{}, now, "command has no expiry"},
 		"clock not set": {time.Unix(60, 0), time.Unix(0, 0), ReasonClockUnset},
-		"far future":    {now.Add(time.Hour), now, ReasonClockUnset},
 	}
 	for name, c := range cases {
 		if got := Check(Request{ExpiresAt: c.expires}, c.now); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+func TestExpiryLimit(t *testing.T) {
+	now := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
+	put := `{"container":"app","sha256":"x","put_url":"https://hub/put"}`
+	cases := []struct {
+		name    string
+		cmd     string
+		args    string
+		ttl     time.Duration
+		refused bool
+	}{
+		{"ordinary at 10 minutes", "RUN_GC", "", 10 * time.Minute, false},
+		{"ordinary at 11 minutes", "RUN_GC", "", 11 * time.Minute, true},
+		{"upload at 11 minutes", "GET_TREE", put, 11 * time.Minute, false},
+		{"put file at 11 minutes", "PUT_FILE", put, 11 * time.Minute, false},
+		{"upload at 23 hours", "GET_TREE", put, 23 * time.Hour, false},
+		{"upload at 25 hours", "GET_TREE", put, 25 * time.Hour, true},
+		{"get file with put_url at 11 minutes", "GET_FILE", put, 11 * time.Minute, true},
+		{"get tree without put_url at 11 minutes", "GET_TREE", `{"container":"app"}`, 11 * time.Minute, true},
+		{"put file without put_url at 11 minutes", "PUT_FILE", `{"container":"app"}`, 11 * time.Minute, true},
+		{"put_url on another command at 11 minutes", "RUN_GC", put, 11 * time.Minute, true},
+	}
+	for _, c := range cases {
+		r := Request{ID: "a", Cmd: c.cmd, ExpiresAt: now.Add(c.ttl)}
+		if c.args != "" {
+			r.Args = json.RawMessage(c.args)
+		}
+		why := Check(r, now)
+		if c.refused != (why != "") {
+			t.Fatalf("%s: %q", c.name, why)
+		}
+		if c.refused && (why == ReasonClockUnset || !strings.Contains(why, "too far ahead")) {
+			t.Fatalf("%s: reason %q", c.name, why)
+		}
+	}
+	r := Request{ID: "a", Cmd: "GET_TREE", Args: json.RawMessage(put), ExpiresAt: time.Unix(3600, 0)}
+	if why := Check(r, time.Unix(0, 0)); why != ReasonClockUnset {
+		t.Fatalf("unset clock: %q", why)
 	}
 }
 
