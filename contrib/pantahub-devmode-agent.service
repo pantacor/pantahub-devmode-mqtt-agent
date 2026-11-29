@@ -1,0 +1,18 @@
+[Unit]
+Description=Pantahub devmode connector
+Documentation=https://github.com/pantacor/pantahub-devmode-mqtt-agent
+# The connector reaches the device only through vibe-ops; it waits and
+# retries while vibe-ops is not up yet.
+Wants=network-online.target vibe-ops.service
+After=network-online.target vibe-ops.service
+# Without credentials the connector waits; "register" makes it connect to the Hub.
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/pantahub-devmode-agent run --config /etc/pantahub-devmode-agent/config.json
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

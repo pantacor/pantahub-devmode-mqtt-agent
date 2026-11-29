@@ -1,0 +1,13 @@
+{
+  "hub": {
+    "host": "api.pantahub.com",
+    "port": 443
+  },
+  "state_dir": "/var/lib/pantahub-devmode-agent",
+  "vibe_ops": {
+    "socket": "/run/vibe-ops.sock"
+  },
+  "logs": {
+    "upload": true
+  }
+}
