@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/pantacor/pantahub-devmode-mqtt-agent/internal/config"
@@ -119,5 +120,45 @@ func TestLoginUserTwoFactor(t *testing.T) {
 	c := New(config.Hub{Host: host, Port: p}, &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})
 	if _, err := c.LoginUser("alice", "pw"); !errors.Is(err, ErrTwoFactor) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSetNickSendsThePatchWithTheDeviceToken(t *testing.T) {
+	var got string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"token":"tok"}`))
+	})
+	mux.HandleFunc("/devices/", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + r.Header.Get("Authorization") + " " + string(b)
+		if strings.Contains(string(b), "bad") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("Invalid Device Nick\n"))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	srv := httptest.NewTLSServer(mux)
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	host, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	p, _ := strconv.Atoi(port)
+	h := New(config.Hub{Host: host, Port: p}, &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})
+	h.Creds = state.Creds{Prn: "prn:::devices:/d1", Secret: "s"}
+	if err := h.Login(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetNick("d1", "my-box"); err != nil {
+		t.Fatal(err)
+	}
+	if want := `PATCH /devices/d1 Bearer tok {"nick":"my-box"}`; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	err := h.SetNick("d1", "bad")
+	var he *HTTPError
+	if !errors.As(err, &he) || he.Code != 400 || he.Message != "Invalid Device Nick" {
+		t.Fatalf("err: %#v", err)
 	}
 }

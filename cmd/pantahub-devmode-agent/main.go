@@ -44,6 +44,7 @@ const usage = `usage: pantahub-devmode-agent <command> [flags]
 commands:
   register   register this device with the Hub and save its credentials;
              without flags it prints a link to add the device to your account
+  rename     give this device a nick (after it is claimed)
   run        connect to the Hub and answer its devmode commands through vibe-ops
   version    print the version
 `
@@ -57,6 +58,8 @@ func main() {
 	switch os.Args[1] {
 	case "register":
 		err = cmdRegister(os.Args[2:], os.Stdin, os.Stdout)
+	case "rename":
+		err = cmdRename(os.Args[2:], os.Stdout)
 	case "run":
 		err = cmdRun(os.Args[2:])
 	case "version":
@@ -98,10 +101,16 @@ func cmdRegister(args []string, in *os.File, out io.Writer) error {
 	path := fs.String("config", config.DefaultPath, "config file")
 	token := fs.String("token", os.Getenv("PH_FACTORY_AUTOTOK"), "auto-join token (default $PH_FACTORY_AUTOTOK): the device is registered to the token's owner")
 	user := fs.String("user", "", "nick or email of the account to register the device to (asks for the password; PH_PASSWORD also works); not for accounts with two-factor login, which get the link instead")
+	nick := fs.String("nick", "", "name the device with this nick once it has an owner")
 	noWait := fs.Bool("no-wait", false, "do not wait for the device to be claimed")
 	force := fs.Bool("force", false, "replace existing credentials")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *nick != "" {
+		if err := enroll.ValidNick(*nick); err != nil {
+			return err
+		}
 	}
 	cfg, err := config.Load(*path)
 	if err != nil {
@@ -119,7 +128,7 @@ func cmdRegister(args []string, in *os.File, out io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return register(ctx, hub.New(cfg.Hub, nil), cfg, req, out, w)
+	return register(ctx, hub.New(cfg.Hub, nil), cfg, req, *nick, out, w)
 }
 
 const (
@@ -131,7 +140,7 @@ const (
 type waiter struct{ interval, timeout time.Duration }
 
 // register runs the registration and tells the person what to do next.
-func register(ctx context.Context, h *hub.Client, cfg config.Config, req enroll.Request, out io.Writer, w waiter) error {
+func register(ctx context.Context, h *hub.Client, cfg config.Config, req enroll.Request, nick string, out io.Writer, w waiter) error {
 	dir := state.Dir(cfg.StateDir)
 	res, err := enroll.Register(h, dir, req)
 	if err != nil {
@@ -141,14 +150,18 @@ func register(ctx context.Context, h *hub.Client, cfg config.Config, req enroll.
 		_, _ = fmt.Fprintf(out, "%s uses two-factor login: add the device in the browser instead\n", req.User)
 	}
 	_, _ = fmt.Fprintf(out, "registered device %s (nick %s) on %s\ncredentials saved in %s\n", res.ID, res.Nick, cfg.Hub.Host, cfg.StateDir)
+	owned := res.Owner != ""
 	switch {
 	case res.Challenge != "":
 		showClaim(out, cfg, res)
 		if w.interval > 0 {
-			waitForClaim(ctx, h, dir, res.ID, out, w)
+			owned = waitForClaim(ctx, h, dir, res.ID, out, w)
 		}
-	case res.Owner != "":
+	case owned:
 		_, _ = fmt.Fprintf(out, "owner: %s\n", res.Owner)
+	}
+	if nick != "" {
+		setNick(h, dir, nick, owned, out)
 	}
 	_, _ = fmt.Fprintln(out, "start the connector with: systemctl enable --now pantahub-devmode-agent")
 	return nil
@@ -163,17 +176,58 @@ func showClaim(out io.Writer, cfg config.Config, res enroll.Result) {
 	_, _ = fmt.Fprintf(out, "nobody owns this device yet. Claim it with the device id (%s) and this challenge (shown once, not saved):\n  %s\n", res.ID, res.Challenge)
 }
 
-// waitForClaim waits until the device has an owner, Ctrl-C or the timeout.
-func waitForClaim(ctx context.Context, h *hub.Client, dir state.Dir, id string, out io.Writer, w waiter) {
+// setNick names the device once it has an owner; a failure is only reported,
+// as the registration itself worked.
+func setNick(h *hub.Client, dir state.Dir, nick string, owned bool, out io.Writer) {
+	if !owned {
+		_, _ = fmt.Fprintf(out, "once it is claimed, name it with: pantahub-devmode-agent rename %s\n", nick)
+		return
+	}
+	if _, err := enroll.Rename(h, dir, nick); err != nil {
+		_, _ = fmt.Fprintf(out, "could not set the nick: %v\n", err)
+		return
+	}
+	_, _ = fmt.Fprintf(out, "nick: %s\n", nick)
+}
+
+func cmdRename(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("rename", flag.ExitOnError)
+	path := fs.String("config", config.DefaultPath, "config file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: pantahub-devmode-agent rename [--config <file>] <nick>")
+	}
+	cfg, err := config.Load(*path)
+	if err != nil {
+		return err
+	}
+	return rename(hub.New(cfg.Hub, nil), cfg, fs.Arg(0), out)
+}
+
+func rename(h *hub.Client, cfg config.Config, nick string, out io.Writer) error {
+	id, err := enroll.Rename(h, state.Dir(cfg.StateDir), nick)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "renamed device %s to %s\n", id, nick)
+	return nil
+}
+
+// waitForClaim waits until the device has an owner, Ctrl-C or the timeout; it
+// says whether the device is claimed.
+func waitForClaim(ctx context.Context, h *hub.Client, dir state.Dir, id string, out io.Writer, w waiter) bool {
 	_, _ = fmt.Fprintln(out, "waiting for the device to be claimed (Ctrl-C to stop waiting)...")
 	ctx, cancel := context.WithTimeout(ctx, w.timeout)
 	defer cancel()
 	owner, err := enroll.WaitClaimed(ctx, h, dir, id, w.interval)
 	if err != nil {
 		_, _ = fmt.Fprintln(out, "stopped waiting. The device stays registered: open the link any time to claim it, and the running connector picks it up")
-		return
+		return false
 	}
 	_, _ = fmt.Fprintf(out, "claimed: the device now belongs to %s\n", owner)
+	return true
 }
 
 // password is PH_PASSWORD, or a line typed without echo.
