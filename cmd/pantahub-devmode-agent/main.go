@@ -30,6 +30,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/pantacor/pantahub-devmode-mqtt-agent/internal/config"
 	"github.com/pantacor/pantahub-devmode-mqtt-agent/internal/enroll"
@@ -41,7 +42,8 @@ import (
 const usage = `usage: pantahub-devmode-agent <command> [flags]
 
 commands:
-  register   register this device with the Hub and save its credentials
+  register   register this device with the Hub and save its credentials;
+             without flags it prints a link to add the device to your account
   run        connect to the Hub and answer its devmode commands through vibe-ops
   version    print the version
 `
@@ -95,7 +97,8 @@ func cmdRegister(args []string, in *os.File, out io.Writer) error {
 	fs := flag.NewFlagSet("register", flag.ExitOnError)
 	path := fs.String("config", config.DefaultPath, "config file")
 	token := fs.String("token", os.Getenv("PH_FACTORY_AUTOTOK"), "auto-join token (default $PH_FACTORY_AUTOTOK): the device is registered to the token's owner")
-	user := fs.String("user", "", "nick or email of the account to register the device to (asks for the password; PH_PASSWORD also works)")
+	user := fs.String("user", "", "nick or email of the account to register the device to (asks for the password; PH_PASSWORD also works); not for accounts with two-factor login, which get the link instead")
+	noWait := fs.Bool("no-wait", false, "do not wait for the device to be claimed")
 	force := fs.Bool("force", false, "replace existing credentials")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -110,23 +113,67 @@ func cmdRegister(args []string, in *os.File, out io.Writer) error {
 			return err
 		}
 	}
-	return register(hub.New(cfg.Hub, nil), cfg, req, out)
+	w := waiter{interval: claimPollEvery, timeout: claimTimeout}
+	if *noWait {
+		w.interval = 0
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return register(ctx, hub.New(cfg.Hub, nil), cfg, req, out, w)
 }
 
+const (
+	claimPollEvery = 5 * time.Second
+	claimTimeout   = 15 * time.Minute
+)
+
+// waiter says how long to wait for a claim; a zero interval means do not wait.
+type waiter struct{ interval, timeout time.Duration }
+
 // register runs the registration and tells the person what to do next.
-func register(h *hub.Client, cfg config.Config, req enroll.Request, out io.Writer) error {
-	res, err := enroll.Register(h, state.Dir(cfg.StateDir), req)
+func register(ctx context.Context, h *hub.Client, cfg config.Config, req enroll.Request, out io.Writer, w waiter) error {
+	dir := state.Dir(cfg.StateDir)
+	res, err := enroll.Register(h, dir, req)
 	if err != nil {
 		return err
 	}
+	if res.TwoFactor {
+		_, _ = fmt.Fprintf(out, "%s uses two-factor login: add the device in the browser instead\n", req.User)
+	}
 	_, _ = fmt.Fprintf(out, "registered device %s (nick %s) on %s\ncredentials saved in %s\n", res.ID, res.Nick, cfg.Hub.Host, cfg.StateDir)
-	if res.Challenge != "" {
-		_, _ = fmt.Fprintf(out, "nobody owns this device yet. Claim it with the device id and this challenge (shown once, not saved):\n  %s\n", res.Challenge)
-	} else if res.Owner != "" {
+	switch {
+	case res.Challenge != "":
+		showClaim(out, cfg, res)
+		if w.interval > 0 {
+			waitForClaim(ctx, h, dir, res.ID, out, w)
+		}
+	case res.Owner != "":
 		_, _ = fmt.Fprintf(out, "owner: %s\n", res.Owner)
 	}
 	_, _ = fmt.Fprintln(out, "start the connector with: systemctl enable --now pantahub-devmode-agent")
 	return nil
+}
+
+// showClaim tells the person how to claim the device; the challenge goes to the terminal only.
+func showClaim(out io.Writer, cfg config.Config, res enroll.Result) {
+	if link := enroll.ClaimLink(cfg.Hub.Web, res.ID, res.Challenge); link != "" {
+		_, _ = fmt.Fprintf(out, "to add it to your account, open this link and log in:\n  %s\n", link)
+		return
+	}
+	_, _ = fmt.Fprintf(out, "nobody owns this device yet. Claim it with the device id (%s) and this challenge (shown once, not saved):\n  %s\n", res.ID, res.Challenge)
+}
+
+// waitForClaim waits until the device has an owner, Ctrl-C or the timeout.
+func waitForClaim(ctx context.Context, h *hub.Client, dir state.Dir, id string, out io.Writer, w waiter) {
+	_, _ = fmt.Fprintln(out, "waiting for the device to be claimed (Ctrl-C to stop waiting)...")
+	ctx, cancel := context.WithTimeout(ctx, w.timeout)
+	defer cancel()
+	owner, err := enroll.WaitClaimed(ctx, h, dir, id, w.interval)
+	if err != nil {
+		_, _ = fmt.Fprintln(out, "stopped waiting. The device stays registered: open the link any time to claim it, and the running connector picks it up")
+		return
+	}
+	_, _ = fmt.Fprintf(out, "claimed: the device now belongs to %s\n", owner)
 }
 
 // password is PH_PASSWORD, or a line typed without echo.

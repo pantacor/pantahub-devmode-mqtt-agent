@@ -104,3 +104,20 @@ func TestLoginAndBaseline(t *testing.T) {
 		t.Fatal("the Hub clock should be known after an answer")
 	}
 }
+
+func TestLoginUserTwoFactor(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"mfa_required":true,"mfa_token":"m","methods":["totp"]}`))
+	})
+	srv := httptest.NewTLSServer(mux)
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	host, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	p, _ := strconv.Atoi(port)
+	c := New(config.Hub{Host: host, Port: p}, &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})
+	if _, err := c.LoginUser("alice", "pw"); !errors.Is(err, ErrTwoFactor) {
+		t.Fatalf("got %v", err)
+	}
+}

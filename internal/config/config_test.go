@@ -77,3 +77,23 @@ func TestLoadSocketKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadWebApp(t *testing.T) {
+	for host, want := range map[string]string{
+		"api.pantahub.com":       "https://hub.pantacor.com",
+		"api.stage.pantahub.com": "https://hub.stage.pantahub.com",
+		"hub.example":            "",
+	} {
+		c, err := Load(write(t, `{"hub":{"host":"`+host+`"}}`))
+		if err != nil || c.Hub.Web != want {
+			t.Fatalf("%s: %q %v", host, c.Hub.Web, err)
+		}
+	}
+	c, err := Load(write(t, `{"hub":{"host":"api.pantahub.com","web":"https://web.example/"}}`))
+	if err != nil || c.Hub.Web != "https://web.example" {
+		t.Fatalf("override: %q %v", c.Hub.Web, err)
+	}
+	if c, _ = Load(write(t, `{}`)); c.Hub.Web != "https://hub.pantacor.com" {
+		t.Fatalf("default host: %q", c.Hub.Web)
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/pantacor/pantahub-devmode-mqtt-agent/internal/vibeops"
 )
@@ -42,6 +43,14 @@ func UserAgent() string { return "pantahub-devmode-agent/" + Version }
 type Hub struct {
 	Host string
 	Port int
+	// Web is the base URL of the Pantahub web app; empty when unknown.
+	Web string
+}
+
+// webApps maps the API hosts we know to their web app.
+var webApps = map[string]string{
+	"api.pantahub.com":       "https://hub.pantacor.com",
+	"api.stage.pantahub.com": "https://hub.stage.pantahub.com",
 }
 
 // Config is the whole config file.
@@ -66,6 +75,7 @@ type file struct {
 	Hub struct {
 		Host string `json:"host"`
 		Port int    `json:"port"`
+		Web  string `json:"web"`
 	} `json:"hub"`
 	StateDir string `json:"state_dir"`
 	VibeOps  struct {
@@ -97,6 +107,10 @@ func Load(path string) (Config, error) {
 	}
 	if f.Hub.Host != "" {
 		c.Hub.Host = f.Hub.Host
+	}
+	c.Hub.Web = strings.TrimRight(f.Hub.Web, "/")
+	if c.Hub.Web == "" {
+		c.Hub.Web = webApps[c.Hub.Host]
 	}
 	if f.Hub.Port > 0 && f.Hub.Port <= 65535 {
 		c.Hub.Port = f.Hub.Port
