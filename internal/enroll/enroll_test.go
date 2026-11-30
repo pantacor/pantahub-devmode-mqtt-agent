@@ -16,6 +16,7 @@
 package enroll
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -29,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pantacor/pantahub-devmode-mqtt-agent/internal/config"
 	"github.com/pantacor/pantahub-devmode-mqtt-agent/internal/hub"
@@ -39,6 +41,8 @@ import (
 type fakeHub struct {
 	autoToken, bearer string
 	trails            []string
+	// ownerAfter is the number of device reads before the device has an owner.
+	ownerAfter, reads int
 }
 
 func newHub(t *testing.T) (*hub.Client, *fakeHub) {
@@ -48,6 +52,10 @@ func newHub(t *testing.T) (*hub.Client, *fakeHub) {
 	mux.HandleFunc("/auth/login", func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&b)
+		if b["username"] == "mfa-user" {
+			_, _ = w.Write([]byte(`{"mfa_required":true,"mfa_token":"m","methods":["totp"]}`))
+			return
+		}
 		if b["password"] != "right" && b["password"] != "devsecret" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -56,7 +64,15 @@ func newHub(t *testing.T) (*hub.Client, *fakeHub) {
 	})
 	mux.HandleFunc("/devices/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(`{"owner":"alice"}`))
+			if f.reads++; f.reads == 1 && f.ownerAfter > 0 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			if f.reads <= f.ownerAfter {
+				_, _ = w.Write([]byte(`{"owner":""}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"owner":"prn:::accounts:/a1","owner-nick":"alice"}`))
 			return
 		}
 		f.autoToken = r.Header.Get("Pantahub-Devices-Auto-Token-V1")
@@ -153,6 +169,58 @@ func TestRegisterTokenAndUserTogether(t *testing.T) {
 	h, _ := newHub(t)
 	if _, err := Register(h, state.Dir(t.TempDir()), Request{Token: "t", User: "u"}); err == nil {
 		t.Fatal("token and user accepted together")
+	}
+}
+
+func TestRegisterTwoFactorUserFallsBackToUnowned(t *testing.T) {
+	h, f := newHub(t)
+	dir := state.Dir(filepath.Join(t.TempDir(), "state"))
+	res, err := Register(h, dir, Request{User: "mfa-user", Password: "right"})
+	if err != nil || !res.TwoFactor || res.Challenge != "secret-words" || res.Owner != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if f.bearer != "" {
+		t.Fatalf("registered with a bearer: %q", f.bearer)
+	}
+	checkFiles(t, dir)
+}
+
+func TestClaimLink(t *testing.T) {
+	if got := ClaimLink("https://hub.example/", "d 1", "a&b=c"); got != "https://hub.example/claim?id=d+1&challenge=a%26b%3Dc" {
+		t.Fatalf("link %q", got)
+	}
+	if got := ClaimLink("", "d", "c"); got != "" {
+		t.Fatalf("link without a web url: %q", got)
+	}
+}
+
+func TestWaitClaimedReturnsTheOwner(t *testing.T) {
+	h, f := newHub(t)
+	f.ownerAfter = 3
+	dir := state.Dir(filepath.Join(t.TempDir(), "state"))
+	if _, err := Register(h, dir, Request{}); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := WaitClaimed(context.Background(), h, dir, "dev1", time.Millisecond)
+	if err != nil || owner != "alice" {
+		t.Fatalf("%q %v", owner, err)
+	}
+	if f.reads != 4 {
+		t.Fatalf("device read %d times", f.reads)
+	}
+}
+
+func TestWaitClaimedStopsWithTheContext(t *testing.T) {
+	h, f := newHub(t)
+	f.ownerAfter = 1 << 30
+	dir := state.Dir(filepath.Join(t.TempDir(), "state"))
+	if _, err := Register(h, dir, Request{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := WaitClaimed(ctx, h, dir, "dev1", time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%v", err)
 	}
 }
 

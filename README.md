@@ -54,22 +54,40 @@ started after vibe-ops' script.
 Register the device once. There are three ways:
 
 ```sh
-# 1. with an auto-join token: the device goes to the token's owner
+# 1. recommended: no flags. Prints a link; open it and log in to add the device to your account.
+#    Two-factor login works there.
+pantahub-devmode-agent register
+
+# 2. with an auto-join token: the device goes to the token's owner
 pantahub-devmode-agent register --token <auto-join-token>
 
-# 2. as a user: the device goes to that account (asks for the password, or set PH_PASSWORD)
+# 3. as a user: the device goes to that account (asks for the password, or set PH_PASSWORD).
+#    Only for accounts without two-factor login; with it, you get the link of way 1 instead.
 pantahub-devmode-agent register --user <nick-or-email>
-
-# 3. anonymous: prints the device id, the nick and a claim challenge
-pantahub-devmode-agent register
 ```
 
 `--token` defaults to `$PH_FACTORY_AUTOTOK`. All forms take `--config <file>` (default
 `/etc/pantahub-devmode-agent/config.json`).
 
-In the anonymous case the challenge is shown once on the terminal. It is not saved
-and not logged. Claim the device in Pantahub with the device id and that challenge. Until it is claimed,
-the connector waits and checks again every 15 seconds.
+Without a token, the device is registered with nobody as its owner, and the command prints:
+
+```
+registered device <id> (nick <nick>) on api.pantahub.com
+credentials saved in /var/lib/pantahub-devmode-agent
+to add it to your account, open this link and log in:
+  https://hub.pantacor.com/claim?id=<id>&challenge=<challenge>
+```
+
+The link is shown once on the terminal. The challenge in it is not saved and not logged.
+The command then waits, checking every few seconds, and prints `claimed: the device now belongs to <owner>`
+once you have added the device. Stop waiting with Ctrl-C (it also gives up after 15 minutes), or
+pass `--no-wait` to skip it: the device stays registered, you can still open the link, and the
+running connector picks the device up once it is claimed. Until then it checks again every 15 seconds.
+
+The link points at the Pantahub web app. It is derived from `hub.host` for `api.pantahub.com`
+(`https://hub.pantacor.com`) and `api.stage.pantahub.com` (`https://hub.stage.pantahub.com`). For any
+other Hub, set `hub.web` in the config; without it the command prints the device id and the challenge to
+enter by hand.
 
 Registration saves the credentials in `<state_dir>/credentials.json` (mode 0600, folder mode 0700).
 It refuses to replace them unless you pass `--force`.
@@ -110,6 +128,7 @@ until vibe-ops answers again. Nothing has to be restarted.
 | Key | Meaning |
 |-----|---------|
 | `hub.host`, `hub.port` | the Hub, default `api.pantahub.com:443`; objects are only downloaded from this host |
+| `hub.web` | optional base URL of the Pantahub web app, used for the claim link; derived from `hub.host` for the public Hubs |
 | `state_dir` | credentials, command ids, the log cursor and objects being downloaded (`tmp/`); on persistent storage, outside the devmode folders |
 | `vibe_ops.socket` | vibe-ops' socket, default `/run/vibe-ops.sock`. Old configs with the key `devmode_ops` are still read; `vibe_ops` wins when both are set |
 | `logs.upload` | send the device's log to the Hub, shown in the Logs tab of the device page; default `true`; see [Log upload](#log-upload) |

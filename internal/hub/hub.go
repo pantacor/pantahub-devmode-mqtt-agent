@@ -45,6 +45,8 @@ var (
 	ErrNotFound     = errors.New("not found")
 	ErrUnexpected   = errors.New("unexpected response")
 	ErrMissingField = errors.New("missing field")
+	// ErrTwoFactor means the account needs a second login step the agent cannot do.
+	ErrTwoFactor = errors.New("this account uses two-factor login")
 )
 
 // RESTTimeout bounds a REST exchange.
@@ -268,10 +270,14 @@ func (c *Client) Register() (Registration, error) {
 func (c *Client) LoginUser(username, password string) (string, error) {
 	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
 	var res struct {
-		Token string `json:"token"`
+		Token       string `json:"token"`
+		MFARequired bool   `json:"mfa_required"`
 	}
 	if err := c.do(request{method: http.MethodPost, path: "/auth/login", body: body}, &res); err != nil {
 		return "", err
+	}
+	if res.MFARequired {
+		return "", ErrTwoFactor
 	}
 	if res.Token == "" {
 		return "", ErrMissingField
@@ -330,6 +336,7 @@ func (c *Client) GetDevice(id string) (DeviceInfo, error) {
 func (c *Client) PostLogs(ctx context.Context, entries []byte) error {
 	return c.do(request{ctx: ctx, method: http.MethodPost, path: "/logs/", body: entries, auth: true}, nil)
 }
+	OwnerNick string `json:"owner-nick"`
 
 // EnsureTrail posts the factory state as the device's trail when it has none.
 // The Hub creates step 0 marked DONE; the state must reference no objects.
