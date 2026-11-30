@@ -89,6 +89,16 @@ The link points at the Pantahub web app. It is derived from `hub.host` for `api.
 other Hub, set `hub.web` in the config; without it the command prints the device id and the challenge to
 enter by hand.
 
+Add `--nick <nick>` to name the device, for example `pantahub-devmode-agent register --nick qemu-yocto-vibe`.
+The device can only rename itself once it has an owner, so the nick is set right after the claim is
+detected (or at once with `--token`/`--user`); with `--no-wait`, or if you stop waiting, the command
+prints the `rename` command to run later. A failed rename does not fail the registration.
+Nicks use letters, digits and `- _ + %` and must be unique among your devices.
+
+```sh
+pantahub-devmode-agent rename qemu-yocto-vibe   # after the device is claimed; takes --config <file>
+```
+
 Registration saves the credentials in `<state_dir>/credentials.json` (mode 0600, folder mode 0700).
 It refuses to replace them unless you pass `--force`.
 

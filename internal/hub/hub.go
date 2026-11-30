@@ -132,7 +132,9 @@ func (c *Client) base() string { return "https://" + Authority(c.host, c.port) }
 // ErrUnexpected) with errors.Is.
 type HTTPError struct {
 	Code int
-	err  error
+	// Message is the start of the Hub's answer text, to show the person why.
+	Message string
+	err     error
 }
 
 func (e *HTTPError) Error() string {
@@ -156,6 +158,15 @@ func statusError(code int) error {
 		return &HTTPError{Code: code, err: ErrNotFound}
 	}
 	return &HTTPError{Code: code, err: fmt.Errorf("%w: HTTP %d", ErrUnexpected, code)}
+}
+
+// shortMessage is the Hub's answer text on one line, cut to a readable length.
+func shortMessage(data []byte) string {
+	m := strings.Join(strings.Fields(string(data)), " ")
+	if len(m) > 200 {
+		m = m[:200]
+	}
+	return m
 }
 
 func (c *Client) getToken() string {
@@ -224,6 +235,10 @@ func (c *Client) do(r request, out any) error {
 		return fmt.Errorf("%w: %s %s is over %d bytes", ErrUnexpected, r.method, r.path, maxResponse)
 	}
 	if err := statusError(res.StatusCode); err != nil {
+		var he *HTTPError
+		if errors.As(err, &he) {
+			he.Message = shortMessage(data)
+		}
 		return err
 	}
 	if out != nil {
@@ -321,6 +336,7 @@ func (c *Client) Login() error {
 // DeviceInfo is what a device needs to know about itself after logging in.
 type DeviceInfo struct {
 	Owner     string `json:"owner"`
+	OwnerNick string `json:"owner-nick"`
 	Challenge string `json:"challenge"`
 }
 
@@ -331,12 +347,18 @@ func (c *Client) GetDevice(id string) (DeviceInfo, error) {
 	return info, err
 }
 
+// SetNick renames the device. The Hub only lets a device that has an owner do it.
+// An error status comes back as an *HTTPError.
+func (c *Client) SetNick(id, nick string) error {
+	body, _ := json.Marshal(map[string]string{"nick": nick})
+	return c.do(request{method: http.MethodPatch, path: "/devices/" + url.PathEscape(id), body: body, auth: true}, nil)
+}
+
 // PostLogs posts a JSON array of log entries to /logs/, as Pantavisor does.
 // An error status comes back as an *HTTPError.
 func (c *Client) PostLogs(ctx context.Context, entries []byte) error {
 	return c.do(request{ctx: ctx, method: http.MethodPost, path: "/logs/", body: entries, auth: true}, nil)
 }
-	OwnerNick string `json:"owner-nick"`
 
 // EnsureTrail posts the factory state as the device's trail when it has none.
 // The Hub creates step 0 marked DONE; the state must reference no objects.

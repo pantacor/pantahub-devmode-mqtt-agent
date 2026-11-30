@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -129,11 +130,11 @@ func WaitClaimed(ctx context.Context, h *hub.Client, dir state.Dir, id string, i
 		}
 		if loggedIn {
 			if info, err := h.GetDevice(id); err == nil && info.Owner != "" {
-				return info.Owner, nil
 				// the nick is what the person knows; the account PRN is the fallback
 				if info.OwnerNick != "" {
 					return info.OwnerNick, nil
 				}
+				return info.Owner, nil
 			} else if errors.Is(err, hub.ErrUnauthorized) {
 				loggedIn = false
 			}
@@ -144,4 +145,45 @@ func WaitClaimed(ctx context.Context, h *hub.Client, dir state.Dir, id string, i
 		case <-time.After(interval):
 		}
 	}
+}
+
+var nickPattern = regexp.MustCompile(`^[A-Za-z0-9_+%-]+$`)
+
+// ValidNick checks a nick the way the Hub does, so a typo fails before any request.
+func ValidNick(nick string) error {
+	if !nickPattern.MatchString(nick) {
+		return fmt.Errorf("invalid nick %q: use only letters, digits and - _ + %%", nick)
+	}
+	return nil
+}
+
+// ErrNoOwner means the Hub refused the rename because nobody owns the device yet.
+var ErrNoOwner = errors.New("the device has no owner yet: claim it first")
+
+// Rename logs in as the device saved in dir and sets its nick. It returns the
+// device id. A nick the Hub refuses comes back with the Hub's reason.
+func Rename(h *hub.Client, dir state.Dir, nick string) (string, error) {
+	if err := ValidNick(nick); err != nil {
+		return "", err
+	}
+	c, ok := dir.LoadCreds()
+	if !ok {
+		return "", errors.New("this device is not registered; run pantahub-devmode-agent register first")
+	}
+	id := state.DeviceID(c.Prn)
+	h.Creds = c
+	if err := h.Login(); err != nil {
+		return id, fmt.Errorf("log in to the Hub: %w", err)
+	}
+	err := h.SetNick(id, nick)
+	var he *hub.HTTPError
+	switch {
+	case err == nil:
+		return id, nil
+	case errors.Is(err, hub.ErrForbidden):
+		return id, ErrNoOwner
+	case errors.As(err, &he) && he.Message != "":
+		return id, fmt.Errorf("the Hub refused the nick: %s", he.Message)
+	}
+	return id, err
 }
